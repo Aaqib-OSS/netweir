@@ -50,6 +50,12 @@ use crate::fetch::{FetchError, FetchErrorKind};
 /// limit.
 pub(crate) const RECORD_WAIT: Duration = Duration::from_secs(2);
 
+/// How long Firefox under Happy Eyeballs waits for an origin's HTTPS
+/// record after its addresses before connecting
+/// (network.http.happy_eyeballs_resolution_delay; happy-eyeballs 2.0.0's
+/// move_on_with_timeout).
+pub(crate) const HAPPY_EYEBALLS_RESOLUTION_DELAY: Duration = Duration::from_millis(25);
+
 /// What Safari 27.2 was seen doing on macOS, against the fingerprint
 /// server: Apple documents neither number.
 pub(crate) mod safari {
@@ -1125,6 +1131,16 @@ impl Routes {
         matches!(self.stack, Stack::Safari(_))
     }
 
+    /// Firefox with Happy Eyeballs (`[http3] happy_eyeballs`).
+    pub(crate) fn happy_eyeballs(&self) -> bool {
+        matches!(
+            self.stack,
+            Stack::Firefox {
+                happy_eyeballs: true
+            }
+        )
+    }
+
     /// Chrome's half of `learn` (HttpNetworkTransaction::ProcessAltSvcHeader,
     /// HttpStreamFactory::ProcessAlternativeServices): a header Chrome
     /// can't parse changes nothing; one it can replaces the origin's whole
@@ -1521,6 +1537,17 @@ impl Routes {
             }
         }
         for (to, expires) in h2 {
+            // Under Happy Eyeballs the alternative's hash key is the
+            // origin's (BuildHashKey leaves the routed host out), so
+            // AltSvcMapping::ProcessHeader skips validation on the match
+            // (network.http.skip_alt_svc_validation_on_https_rr, bug
+            // 2051272): Firefox 161.0 took it with no connection to it.
+            if self.happy_eyeballs() {
+                if self.update(&key(false), &to, expires) {
+                    self.settle(&key(false), &to, true);
+                }
+                continue;
+            }
             if self.update(&key(false), &to, expires) {
                 let (routes, key, proving) = (Arc::downgrade(self), key(false), to.clone());
                 let proof = (self.validate)(origin.clone(), to);

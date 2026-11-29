@@ -2625,7 +2625,22 @@ impl Fetcher {
                     _ => return self.over_tcp(request, order, sent, view).await,
                 }
             }
-            Way::Lookup(lookup) => {
+            Way::Lookup(lookup) => 'lookup: {
+                let mut found = Box::pin(routes.adopt_when_found(lookup));
+                // shortcut: the delay runs from here, not from the address
+                // answer; time it from that if a test ever needs to.
+                // Under Happy Eyeballs no connection starts until the HTTPS
+                // record has answered, or the resolution delay has passed
+                // since the addresses did (happy-eyeballs 2.0.0,
+                // move_on_without_timeout and move_on_with_timeout).
+                if routes.happy_eyeballs() {
+                    let delay = crate::h3::HAPPY_EYEBALLS_RESOLUTION_DELAY;
+                    match tokio::time::timeout(delay, &mut found).await {
+                        Ok(Some(route)) => break 'lookup route,
+                        Ok(None) => return self.over_tcp(request, order, sent, view).await,
+                        Err(_) => {}
+                    }
+                }
                 // The TCP connection starts now; records that come in while
                 // it's being made, and send the request over HTTP/3, take it
                 // (nsHttpTransaction::OnHTTPSRRAvailable). The connection
@@ -2641,7 +2656,7 @@ impl Fetcher {
                         Ok(Err(e)) => return self.after_failed(e, request, order, sent, view).await,
                         _ => return self.over_tcp(request, order, sent, view).await,
                     },
-                    route = routes.adopt_when_found(lookup) => route,
+                    route = &mut found => route,
                 };
                 match adopted {
                     // The connection being made is the record's own.
@@ -2690,7 +2705,17 @@ impl Fetcher {
                     .to_origin_from_records(request, order, sent, view)
                     .await;
             }
-            return send_h2(route, request, order, sent, view, &self.again).await;
+            let happy_eyeballs = routes.happy_eyeballs();
+            return send_h2(
+                route,
+                request,
+                order,
+                sent,
+                view,
+                &self.again,
+                happy_eyeballs,
+            )
+            .await;
         }
         let again = h3.clone();
         let tcp = request.try_clone();
@@ -2875,8 +2900,11 @@ impl Fetcher {
                 // entry of its own: the FallbackTransaction's connection info
                 // has no partition key, the restarted request's has. So the
                 // request never rides it, and makes a connection of its own
-                // (recorded from Firefox 160.0.1 for #436).
-                let apart = route.from.is_none();
+                // (recorded from Firefox 160.0.1 for #436, and from 161.0
+                // without Happy Eyeballs). With it, Firefox 161.0 sent the
+                // request over the attempt's TCP connection, which offered
+                // compress_certificate, with no restart.
+                let apart = route.from.is_none() && self.again.records;
                 let mut backup = fallback.as_ref().and_then(|(r, require)| match apart {
                     true => r
                         .try_clone()
@@ -2906,6 +2934,11 @@ impl Fetcher {
                             }
                             Ok(Ok(v)) if fallback.as_ref().and_then(|f| f.1).is_none_or(|r| r == v) => {
                                 let (tcp, _) = fallback.expect("a backup is made from it");
+                                // shortcut: with Happy Eyeballs, Firefox 161.0
+                                // stopped a fresh attempt's QUIC once TCP was
+                                // up (one queued probe, then nothing); here it
+                                // goes on. What it does with a resumed 0-RTT
+                                // attempt wasn't recorded; port both once it is.
                                 let done = dispatch(tcp, order, sent, view).await;
                                 if done.is_ok() {
                                     routes.tcp_answered(&route, &host);
@@ -3394,11 +3427,18 @@ async fn send_h2(
     sent: Option<&Sent>,
     view: Option<JarView>,
     again: &Again,
+    happy_eyeballs: bool,
 ) -> Result<wreq::Response, FetchError> {
-    let Some(routed) = request
-        .try_clone()
-        .and_then(|r| routed(r, &route.alternative))
-    else {
+    // Under Happy Eyeballs the alternative shares the origin's connection
+    // entry, so Firefox 161.0 sent the origin's requests to the origin,
+    // only with Alt-Used, and never connected to the alternative.
+    let to = match happy_eyeballs {
+        true => request.try_clone(),
+        false => request
+            .try_clone()
+            .and_then(|r| routed(r, &route.alternative)),
+    };
+    let Some(routed) = to else {
         return dispatch(request, order, sent, view).await;
     };
     let alt_used = match route.alternative.strip_suffix(":443") {

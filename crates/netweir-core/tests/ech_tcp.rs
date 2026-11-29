@@ -789,3 +789,54 @@ fn ech_grease_pads_as_nss_does_at_every_name_length() {
     // The hosts reach several of the steps.
     assert!(lengths.len() >= 4, "{lengths:?}");
 }
+
+/// A record with a port of its own: Firefox 161.0 connected to that port,
+/// with the record's ECH and the same ClientHello as at the origin's port,
+/// with Happy Eyeballs on and off (examples/ech_capture.rs with
+/// ECH_CAPTURE_PORT).
+#[test]
+fn a_record_with_its_own_port_gets_the_ech_there() {
+    let recorded = recorded();
+    let firefox = &recorded.recordings[0];
+    let (port, hellos) = hello_catcher();
+    // The origin's own port takes connections and never answers. Under
+    // Happy Eyeballs Firefox waits for the HTTPS record (up to
+    // network.http.happy_eyeballs_resolution_delay after the addresses)
+    // before connecting anywhere, so nothing reaches it.
+    let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin_port = origin.local_addr().unwrap().port();
+    let mut options = FetchOptions::new(Profile::named("firefox-161-macos").unwrap());
+    options.verify_certificates = false;
+    options.resolve = vec![("origin.test".into(), ([127, 0, 0, 1], origin_port).into())];
+    let owner = format!("_{origin_port}._https.origin.test");
+    let record = netweir_core::https_answer(
+        &owner,
+        &[(
+            1,
+            "origin.test",
+            &[
+                (1, b"\x02h2\x08http/1.1".to_vec()),
+                (3, port.to_be_bytes().to_vec()),
+                (5, firefox.config_list.clone()),
+            ],
+        )],
+        300,
+    );
+    options.https_records.insert(owner, record);
+    let fetcher = Fetcher::new(options).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let url = format!("https://origin.test:{origin_port}/");
+    let _ = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(5), fetcher.get(&url, &[])).await
+    });
+    let ours = hellos
+        .recv_timeout(Duration::from_secs(5))
+        .expect("a ClientHello at the record's port");
+    origin.set_nonblocking(true).unwrap();
+    assert!(
+        origin.accept().is_err(),
+        "a connection to the origin's port"
+    );
+    assert!(real_ech(&ours), "the record's ECH at its own port");
+    assert_eq!(shape(&ours, false), shape(&firefox.outer, false));
+}

@@ -29,13 +29,30 @@ fn hex(s: &str) -> Vec<u8> {
         .collect()
 }
 
-/// What the server saw: the client ports QUIC came from, one per
-/// connection, and for each request it answered whether ECH was
-/// accepted on its connection.
+/// What the server saw: the client's QUIC connections, by the source
+/// connection ID of their long-header packets, and for each request it
+/// answered whether ECH was accepted on its connection. Not by the
+/// client's ports, which a busy machine can give a second connection
+/// again, nor by the server's connections, of which a retransmitted
+/// Initial after a close makes another.
 #[derive(Default)]
 struct Seen {
-    ports: HashSet<u16>,
+    connections: HashSet<Vec<u8>>,
     accepted: Vec<bool>,
+}
+
+/// The source connection ID of a datagram's first packet, if it has a
+/// long header: flags, version, then each connection ID with its length
+/// in front.
+fn source_cid(datagram: &[u8]) -> Option<Vec<u8>> {
+    if datagram.first()? & 0x80 == 0 {
+        return None;
+    }
+    let dcid_end = 6 + usize::from(*datagram.get(5)?);
+    let scid_len = usize::from(*datagram.get(dcid_end)?);
+    datagram
+        .get(dcid_end + 1..dcid_end + 1 + scid_len)
+        .map(<[u8]>::to_vec)
 }
 
 /// An HTTP/3 server on 127.0.0.1, with ECH keys of its own if `ech`,
@@ -74,7 +91,13 @@ fn server(ech: bool, slow: Duration) -> (u16, Arc<Mutex<Seen>>) {
         loop {
             let input = match socket.recv_from(&mut buf) {
                 Ok((n, from)) => {
-                    seeing.lock().unwrap().ports.insert(from.port());
+                    if let Some(scid) = source_cid(&buf[..n]) {
+                        seeing
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .connections
+                            .insert(scid);
+                    }
                     std::thread::sleep(slow);
                     Some(Datagram::new(from, local, Tos::default(), &buf[..n]))
                 }
@@ -89,7 +112,11 @@ fn server(ech: bool, slow: Duration) -> (u16, Arc<Mutex<Seen>>) {
                             .borrow()
                             .tls_info()
                             .is_some_and(nss_rs::SecretAgentInfo::ech_accepted);
-                        seeing.lock().unwrap().accepted.push(accepted);
+                        seeing
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .accepted
+                            .push(accepted);
                         let _ = stream.send_headers(&[Header::new(":status", "200")]);
                         let _ = stream.stream_close_send(Instant::now());
                     }
@@ -178,6 +205,20 @@ async fn a_record_slower_than_the_resolution_delay_still_takes_the_request() {
     assert_eq!(answer.version, "HTTP/3");
 }
 
+#[tokio::test]
+async fn the_retry_configurations_are_in_before_the_connection_has_failed() {
+    // The connection's thread stores the configurations the server sent
+    // and then says the connection failed; the request, woken by that on
+    // another thread, reads them to try the record again. 50 ms between
+    // the two writes would show a request that could see the failure
+    // first: it found nothing to retry with and went to the origin over
+    // TCP, where nothing listens.
+    use std::sync::atomic::Ordering;
+    netweir_core::test_hooks::ECH_RETRY_TO_FAILED.store(50, Ordering::Relaxed);
+    retries_with_the_servers_configurations(Duration::ZERO).await;
+    netweir_core::test_hooks::ECH_RETRY_TO_FAILED.store(0, Ordering::Relaxed);
+}
+
 /// A request to a server that rejects ECH and sends configurations to
 /// retry with, each of whose datagrams is answered `slow` after it came:
 /// two connections, the second accepted.
@@ -208,7 +249,7 @@ async fn retries_with_the_servers_configurations(slow: Duration) {
     let seen = seen.lock().unwrap();
     assert_eq!(seen.accepted, [true], "fetches before HTTP/3: {before:?}");
     assert_eq!(
-        seen.ports.len(),
+        seen.connections.len(),
         2,
         "one connection rejected, one accepted; fetches before HTTP/3: {before:?}"
     );
@@ -266,7 +307,7 @@ async fn rules_http3_out(slow: Duration) {
     options.https_records.insert("origin.test".into(), record);
     let fetcher = Fetcher::new(options).unwrap();
     let started = Instant::now();
-    while seen.lock().unwrap().ports.is_empty() {
+    while seen.lock().unwrap().connections.is_empty() {
         assert!(
             started.elapsed() < Duration::from_secs(10),
             "the records never took"
@@ -275,6 +316,6 @@ async fn rules_http3_out(slow: Duration) {
         let _ = tokio::time::timeout(Duration::from_secs(5), request).await;
     }
     let seen = seen.lock().unwrap();
-    assert_eq!(seen.ports.len(), 1, "the second h3 record was tried");
+    assert_eq!(seen.connections.len(), 1, "the second h3 record was tried");
     assert!(seen.accepted.is_empty());
 }

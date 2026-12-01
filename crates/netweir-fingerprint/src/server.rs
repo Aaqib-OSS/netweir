@@ -3,7 +3,8 @@
 //! headers. Each response body is the recorded request as JSON.
 //!
 //! Requests can ask for behaviour through the query string:
-//! `?set=NAME` adds `Set-Cookie: NAME=1; Path=/`, `?alt-svc=VALUE` adds
+//! `?set=NAME` adds `Set-Cookie: NAME=1; Path=/` (`?expire=NAME` one that
+//! drops it), `?alt-svc=VALUE` adds
 //! `Alt-Svc: VALUE` (percent-decoded) in place of the one
 //! [`Server::start_h3`] sends, `/redirect?to=URL` answers 302 to URL
 //! (`&code=N` answers 301, 303, 307 or 308 instead), `/close?code=N`
@@ -501,8 +502,11 @@ fn tls_config_with(
 
 /// The page `/form` serves: a form a driver submits by clicking its
 /// button, as a person would, so the browser marks it user-activated.
+/// With `?auto` its script clicks the button, for a browser driven
+/// without a driver (Safari, through AppleScript).
 const FORM_PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>form</title>
-<form method="post" action="/submitted"><input name="q" value="rust"><input name="page" value="2"><button id="go" type="submit">Search</button></form>"#;
+<form method="post" action="/submitted"><input name="q" value="rust"><input name="page" value="2"><button id="go" type="submit">Search</button></form>
+<script>if (location.search.includes("auto")) document.getElementById("go").click();</script>"#;
 
 /// The page `/form-redirect` serves: a form whose POST is answered with a
 /// redirect to `/after`, as a login's is. With `?code=N` its script
@@ -514,9 +518,11 @@ const code = new URLSearchParams(location.search).get("code"), f = document.getE
 if (code) { f.action += "&code=" + code; f.submit(); }
 </script>"#;
 
-/// The page `/link` serves: a link a driver clicks, as a person would.
+/// The page `/link` serves: a link a driver clicks, as a person would, or
+/// with `?auto` its script does.
 const LINK_PAGE: &str = r#"<!doctype html><meta charset="utf-8"><title>link</title>
-<a id="go" href="/linked">Next page</a>"#;
+<a id="go" href="/linked">Next page</a>
+<script>if (location.search.includes("auto")) document.getElementById("go").click();</script>"#;
 
 /// The page `/fetch` serves: its script POSTs JSON as a page's own code
 /// would, then says so in the title.
@@ -708,6 +714,9 @@ fn route(path: &str, authorized: bool) -> Answer {
     let mut headers = Vec::new();
     if let Some(cookie) = param("set") {
         headers.push(("set-cookie", format!("{cookie}=1; Path=/")));
+    }
+    if let Some(cookie) = param("expire") {
+        headers.push(("set-cookie", format!("{cookie}=; Path=/; Max-Age=0")));
     }
     if let Some(alt_svc) = param("alt-svc") {
         headers.push(("alt-svc", percent_decoded(&alt_svc)));
@@ -1356,6 +1365,18 @@ mod lasting {
         let (status, _, page) = route("/auth?again", true);
         assert_eq!(status, 200);
         assert!(String::from_utf8(page.unwrap()).unwrap().contains("fetch("));
+    }
+
+    #[test]
+    fn a_cookie_can_be_set_and_dropped() {
+        let cookie = |path| {
+            route(path, false)
+                .1
+                .into_iter()
+                .find(|(k, _)| *k == "set-cookie")
+        };
+        assert_eq!(cookie("/?set=nw").unwrap().1, "nw=1; Path=/");
+        assert_eq!(cookie("/?expire=nw").unwrap().1, "nw=; Path=/; Max-Age=0");
     }
 
     #[test]

@@ -40,6 +40,10 @@ const BUILT_IN: &[(&str, &str)] = &[
         include_str!("../../../profiles/chrome-154-macos.toml"),
     ),
     (
+        "firefox-162-macos",
+        include_str!("../../../profiles/firefox-162-macos.toml"),
+    ),
+    (
         "firefox-161-macos",
         include_str!("../../../profiles/firefox-161-macos.toml"),
     ),
@@ -71,7 +75,7 @@ pub const DEFAULT: &str = "chrome-159-macos";
 /// The newest profile of each browser, by its short name.
 const LATEST: &[(&str, &str)] = &[
     ("chrome", DEFAULT),
-    ("firefox", "firefox-161-macos"),
+    ("firefox", "firefox-162-macos"),
     ("safari", "safari-27-macos"),
 ];
 
@@ -157,7 +161,8 @@ pub struct Profile {
 #[serde(deny_unknown_fields)]
 pub struct Http3 {
     /// The QUIC and HTTP/3 stack, set up as the browser sets it up:
-    /// "firefox-161" is neqo and NSS as Firefox 161 configures them,
+    /// "firefox-162" is neqo and NSS as Firefox 162 configures them, and
+    /// "firefox-161" the same without 162's PRIORITY_UPDATE frames,
     /// "chrome-157" netweir's quiche on btls as Chrome 157 configures its
     /// own QUIC, "safari-27" the same engine set up as Safari 27 was
     /// recorded setting up Apple's.
@@ -724,7 +729,7 @@ mod tests {
     }
 
     /// Where each browser puts Authorization, as recorded from Chrome 155
-    /// to 158 and Firefox 158 to 161
+    /// to 158 and Firefox 158 to 162
     /// (profiles/*.auth*.capture.json): Chrome straight after Host,
     /// Connection, Content-Length and Cache-Control, Firefox straight
     /// before Connection, in every kind of request. Earlier versions order

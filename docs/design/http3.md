@@ -145,12 +145,15 @@ loop driving neqo, which is Netweir's and not Firefox's socket thread.
 ## When a request goes over HTTP/3
 
 Only a profile with an `[http3]` section moves to HTTP/3: today that's
-`firefox-162-macos`, `firefox-161-macos`, `firefox-160-macos`,
-`chrome-159-macos`, `chrome-158-macos`, `chrome-157-macos` and `safari-27-macos`.
-`firefox-161-macos` and `firefox-160-macos` run the same neqo as 162,
-the one Netweir builds, as the `firefox-161` stack: 162's settings
-without its PRIORITY_UPDATE frames, which 161 didn't send. The older
-Firefox and Chrome profiles have no HTTP/3 recording and stay on TCP.
+`firefox-162-linux`, `firefox-162-macos`, `firefox-161-macos`,
+`firefox-160-macos`, `chrome-159-linux`, `chrome-159-macos`,
+`chrome-158-macos`, `chrome-157-macos` and `safari-27-macos`. The Linux
+ones were recorded doing what the macOS ones of the same version do,
+first flights and settings included. `firefox-161-macos` and
+`firefox-160-macos` run the same neqo as 162, the one Netweir builds, as
+the `firefox-161` stack: 162's settings without its PRIORITY_UPDATE
+frames, which 161 didn't send. The older Firefox and Chrome profiles
+have no HTTP/3 recording and stay on TCP.
 This section is Firefox's, following Firefox 161.0's source and
 default preferences; Chrome's rules are
 [their own](#when-chrome-moves-to-http3), and so are

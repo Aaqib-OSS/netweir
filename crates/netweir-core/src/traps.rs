@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026 James Conway and the Netweir contributors
 //! URLs that lead a crawler in circles.
 
 /// The longest run of segments [`repeats`] looks for. Traps repeat a short

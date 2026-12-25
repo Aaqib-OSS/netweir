@@ -5,7 +5,10 @@ final boss pages it serves, and the figures it takes from a run."""
 
 import importlib.util
 import re
+import sys
 from pathlib import Path
+
+import pytest
 
 _path = Path(__file__).resolve().parent.parent / "bench" / "crawl.py"
 _spec = importlib.util.spec_from_file_location("bench_crawl", _path)
@@ -96,3 +99,23 @@ def test_figures_count_wrong_missing_and_twice():
     assert f["cpu_util"] == 0.5
     # The second item matches the second answer for its page, not the first.
     assert round(f["latency_ms_p50"]) == 70 and round(f["client_ms_p50"]) == 20
+
+
+def test_peak_memory_is_read_from_the_crawlers_own_high_water_mark():
+    # Linux's /proc/<pid>/status: VmHWM is the process's own peak resident
+    # set since its exec, in kB. ru_maxrss from wait4 would also count the
+    # pages the child shared with the benchmark between fork and exec.
+    status = "Name:\tcolly\nVmPeak:\t  900000 kB\nVmHWM:\t   98304 kB\nVmRSS:\t   65536 kB\n"
+    assert crawl.high_water_mark_bytes(status) == 98304 * 1024
+    assert crawl.high_water_mark_bytes("Name:\tx\n") is None
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="the crawl benchmark measures with os.wait4, which Windows lacks",
+)
+def test_a_child_doesnt_inherit_the_benchmarks_memory(tmp_path):
+    # A process that uses almost nothing must not be reported at the
+    # benchmark's own size, as ru_maxrss did on Linux after fork.
+    peak = crawl.measured_peak_rss([sys.executable, "-c", "import time; time.sleep(0.5)"])
+    assert 0 < peak < 200e6, peak

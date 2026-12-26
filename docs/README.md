@@ -59,6 +59,7 @@
 - [netweir check](cli-check.md): run the contracts in callbacks' docstrings.
 - [netweir parse](cli-parse.md): run a page through a spider's callback.
 - [netweir version](cli-version.md): Netweir's version.
+- [Glossary](glossary.md): the words these docs use with a meaning of their own.
 
 - [Questions people ask](faq.md): licence, Python versions, browsers, JavaScript, robots.txt, the Cloud, AI keys and security reports.
 
